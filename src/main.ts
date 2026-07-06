@@ -25,6 +25,7 @@ async function main(): Promise<void> {
     const rawInput = await Actor.getInput<Partial<InputSchema>>();
     const input: InputSchema = {
       sources: rawInput?.sources ?? DEFAULT_SOURCES,
+      eventUrls: rawInput?.eventUrls,
       query: rawInput?.query,
       location: rawInput?.location,
       dateFrom: rawInput?.dateFrom,
@@ -70,6 +71,43 @@ async function main(): Promise<void> {
         stats.push({ source, fetched: 0, filtered: 0, errors: 1 });
         console.error(`[${source}] failed:`, result.reason);
       }
+    }
+
+    if (input.eventUrls?.length) {
+      const partifulUrls = input.eventUrls.filter((url) => {
+        try {
+          return new URL(url).hostname.includes('partiful.com');
+        } catch {
+          return false;
+        }
+      });
+
+      for (const url of input.eventUrls) {
+        if (!partifulUrls.includes(url)) {
+          console.warn(`[main] skipping unsupported event URL: ${url}`);
+        }
+      }
+
+      const urlResults = await Promise.allSettled(
+        partifulUrls.map((url) => new PartifulScraper({ input }).scrapeEventUrl(url)),
+      );
+
+      const urlEvents: EventItem[] = [];
+      let urlErrors = 0;
+      for (let i = 0; i < urlResults.length; i++) {
+        const result = urlResults[i];
+        if (result.status === 'fulfilled' && result.value) {
+          urlEvents.push(result.value);
+        } else if (result.status === 'rejected') {
+          urlErrors++;
+          console.error(`[partiful] scrapeEventUrl failed for ${partifulUrls[i]}:`, result.reason);
+        }
+      }
+
+      const filtered = applyFilters(urlEvents, input);
+      stats.push({ source: 'partiful', fetched: urlEvents.length, filtered: filtered.length, errors: urlErrors });
+      allEvents.push(...filtered);
+      console.log(`[partiful] eventUrls fetched=${urlEvents.length} filtered=${filtered.length}`);
     }
 
     const deduped = deduplicate(allEvents).slice(0, input.maxResults);

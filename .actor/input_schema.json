@@ -15,6 +15,13 @@
       },
       "prefill": ["eventbrite", "meetup", "luma", "partiful", "hopin", "humanitix"]
     },
+    "eventUrls": {
+      "title": "Direct event URLs",
+      "type": "array",
+      "description": "Scrape specific event pages directly instead of (or in addition to) searching. Currently supported for Partiful URLs only (https://partiful.com/e/...); other platforms coming later.",
+      "editor": "stringList",
+      "example": ["https://partiful.com/e/FunqGa5oOYeexosLsN1N"]
+    },
     "query": {
       "title": "Keyword search",
       "type": "string",

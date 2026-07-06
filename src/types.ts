@@ -13,6 +13,7 @@ export interface LocationInput {
 
 export interface InputSchema {
   sources: SourceId[];
+  eventUrls?: string[];
   query?: string;
   location?: LocationInput;
   dateFrom?: string;

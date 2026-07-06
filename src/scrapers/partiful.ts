@@ -1,7 +1,28 @@
 import { chromium } from 'playwright';
+import * as cheerio from 'cheerio';
 import type { EventItem, VenueInfo } from '../types';
 import { parseDate, stripHtml, detectFormat, buildLocation } from '../utils/normalize';
 import { BaseScraper, ScraperOptions } from './base';
+
+const HEADERS = {
+  'User-Agent':
+    'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
+  Accept: 'text/html,application/xhtml+xml',
+  'Accept-Language': 'en-US,en;q=0.9',
+};
+
+interface PartifulJsonLdEvent {
+  '@type': string;
+  name?: string;
+  url?: string;
+  startDate?: string;
+  endDate?: string;
+  description?: string;
+  eventAttendanceMode?: string;
+  image?: string;
+  organizer?: { name?: string }[];
+  location?: { address?: string };
+}
 
 interface PartifulMapsInfo {
   name?: string;
@@ -91,6 +112,76 @@ export class PartifulScraper extends BaseScraper {
     } finally {
       await browser.close();
     }
+  }
+
+  /** Fetch and parse a single Partiful event page directly (no search crawl, no Playwright —
+   *  the JSON-LD Event block is present in the initial server-rendered HTML). */
+  async scrapeEventUrl(url: string): Promise<EventItem | null> {
+    try {
+      const res = await this.withRetry(() => this.fetch(url, { headers: HEADERS }));
+      if (!res.ok) return null;
+      return this.parseEventPage(await res.text());
+    } catch {
+      return null;
+    }
+  }
+
+  /** Parse the Event JSON-LD block from an individual Partiful event page. */
+  parseEventPage(html: string): EventItem | null {
+    const ev = this.parseEventJsonLd(html);
+    if (!ev) {
+      console.warn(`[partiful] no JSON-LD Event found for event page`);
+      return null;
+    }
+    return this.normalizeJsonLdEvent(ev, new Date().toISOString());
+  }
+
+  /** Extract the first @type Event block from <script type="application/ld+json"> tags. */
+  private parseEventJsonLd(html: string): PartifulJsonLdEvent | null {
+    const $ = cheerio.load(html);
+    let result: PartifulJsonLdEvent | null = null;
+    $('script[type="application/ld+json"]').each((_, el) => {
+      if (result) return false;
+      try {
+        const raw: unknown = JSON.parse($(el).html() ?? '{}');
+        const entries = Array.isArray(raw) ? raw : [raw];
+        for (const ev of entries as PartifulJsonLdEvent[]) {
+          if (ev['@type'] !== 'Event' || !ev.name || !ev.url || !ev.startDate) continue;
+          result = ev;
+          return false;
+        }
+      } catch {
+        // malformed JSON-LD — skip
+      }
+    });
+    return result;
+  }
+
+  /** Map a JSON-LD event entry (from an individual event page) to the canonical EventItem shape. */
+  private normalizeJsonLdEvent(ev: PartifulJsonLdEvent, scrapedAt: string): EventItem {
+    const address = ev.location?.address;
+    const venue: VenueInfo | undefined = address ? { address } : undefined;
+    const isOnline = ev.eventAttendanceMode?.includes('OnlineEventAttendanceMode') ?? false;
+    const desc = stripHtml(ev.description ?? '');
+    const organizer = ev.organizer?.map((o) => o.name).filter(Boolean).join(', ') || undefined;
+
+    return {
+      name: ev.name!,
+      url: ev.url!,
+      startAt: parseDate(ev.startDate!),
+      endDate: ev.endDate ? parseDate(ev.endDate) : undefined,
+      description: desc,
+      location: address ?? buildLocation(undefined, undefined),
+      venue,
+      isOnline,
+      format: detectFormat(ev.name!, desc),
+      isFree: false,
+      ticketPrice: undefined,
+      imageUrl: ev.image,
+      organizer,
+      source: 'partiful' as const,
+      scrapedAt,
+    };
   }
 
   extractFromNextData(data: PartifulNextData): EventItem[] {
