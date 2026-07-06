@@ -114,6 +114,9 @@ describe('PartifulScraper.parseEventPage', () => {
     expect(event!.startAt).toBe('2026-08-12T22:00:00.000Z');
     expect(event!.isOnline).toBe(false);
     expect(event!.organizer).toBe('legday');
+    expect(event!.organizers).toEqual([
+      { name: 'legday', url: 'https://partiful.com/u/KueECMxKJTMws6GaSiMpBO7JJrU2' },
+    ]);
     expect(event!.venue?.address).toContain('New York');
     expect(event!.source).toBe('partiful');
   });
@@ -125,6 +128,31 @@ describe('PartifulScraper.parseEventPage', () => {
       [{"@type":"Organization","name":"test"}]
       </script></head><body></body></html>`;
     expect(scraper.parseEventPage(html)).toBeNull();
+  });
+
+  it('pairs each organizer name with its own url when there are multiple co-hosts', () => {
+    const scraper = new PartifulScraper({ input: mockInput });
+    const html = `<html><head>
+      <script type="application/ld+json">
+      {
+        "@type": "Event",
+        "name": "Co-Hosted Mixer",
+        "url": "https://partiful.com/e/co-hosted-mixer",
+        "startDate": "2026-09-01T20:00:00.000Z",
+        "organizer": [
+          { "@type": "Person", "name": "Alice", "url": "https://partiful.com/u/alice" },
+          { "@type": "Person", "name": "Bob", "url": "https://partiful.com/u/bob" }
+        ]
+      }
+      </script></head><body></body></html>`;
+    const event = scraper.parseEventPage(html);
+
+    expect(event).not.toBeNull();
+    expect(event!.organizer).toBe('Alice, Bob');
+    expect(event!.organizers).toEqual([
+      { name: 'Alice', url: 'https://partiful.com/u/alice' },
+      { name: 'Bob', url: 'https://partiful.com/u/bob' },
+    ]);
   });
 });
 

@@ -42,6 +42,11 @@ export interface SpeakerInfo {
   company?: string;
 }
 
+export interface OrganizerInfo {
+  name: string;
+  url?: string;
+}
+
 export interface EventItem {
   name: string;
   url: string;
@@ -57,6 +62,7 @@ export interface EventItem {
   ticketUrl?: string;
   imageUrl?: string;
   organizer?: string;
+  organizers?: OrganizerInfo[];
   speakers?: SpeakerInfo[];
   tags?: string[];
   language?: string;

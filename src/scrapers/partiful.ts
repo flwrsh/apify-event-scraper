@@ -1,6 +1,6 @@
 import { chromium } from 'playwright';
 import * as cheerio from 'cheerio';
-import type { EventItem, VenueInfo } from '../types';
+import type { EventItem, VenueInfo, OrganizerInfo } from '../types';
 import { parseDate, stripHtml, detectFormat, buildLocation } from '../utils/normalize';
 import { BaseScraper, ScraperOptions } from './base';
 
@@ -20,7 +20,7 @@ interface PartifulJsonLdEvent {
   description?: string;
   eventAttendanceMode?: string;
   image?: string;
-  organizer?: { name?: string }[];
+  organizer?: { name?: string; url?: string }[];
   location?: { address?: string };
 }
 
@@ -164,6 +164,9 @@ export class PartifulScraper extends BaseScraper {
     const isOnline = ev.eventAttendanceMode?.includes('OnlineEventAttendanceMode') ?? false;
     const desc = stripHtml(ev.description ?? '');
     const organizer = ev.organizer?.map((o) => o.name).filter(Boolean).join(', ') || undefined;
+    const organizers: OrganizerInfo[] | undefined = ev.organizer
+      ?.filter((o): o is { name: string; url?: string } => !!o.name)
+      .map((o) => ({ name: o.name, url: o.url }));
 
     return {
       name: ev.name!,
@@ -179,6 +182,7 @@ export class PartifulScraper extends BaseScraper {
       ticketPrice: undefined,
       imageUrl: ev.image,
       organizer,
+      organizers: organizers?.length ? organizers : undefined,
       source: 'partiful' as const,
       scrapedAt,
     };
