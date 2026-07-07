@@ -39,41 +39,11 @@ async function main(): Promise<void> {
       maxResultsPerSource: rawInput?.maxResultsPerSource ?? 50,
     };
 
-    const scraperMap: Record<SourceId, () => Promise<EventItem[]>> = {
-      eventbrite: () => new EventbriteScraper({ input }).scrape(),
-      meetup: () => new MeetupScraper({ input }).scrape(),
-      luma: () => new LumaScraper({ input }).scrape(),
-      partiful: () => new PartifulScraper({ input }).scrape(),
-      hopin: () => new HopinScraper({ input }).scrape(),
-      humanitix: () => new HumanitixScraper({ input }).scrape(),
-    };
-
     const allEvents: EventItem[] = [];
     const stats: RunStats[] = [];
 
-    const results = await Promise.allSettled(
-      input.sources.map(async (source) => {
-        const events = await scraperMap[source]();
-        return { source, events };
-      }),
-    );
-
-    for (let i = 0; i < results.length; i++) {
-      const result = results[i];
-      const source = input.sources[i];
-      if (result.status === 'fulfilled') {
-        const { events } = result.value;
-        const filtered = applyFilters(events, input);
-        stats.push({ source, fetched: events.length, filtered: filtered.length, errors: 0 });
-        allEvents.push(...filtered);
-        console.log(`[${source}] fetched=${events.length} filtered=${filtered.length}`);
-      } else {
-        stats.push({ source, fetched: 0, filtered: 0, errors: 1 });
-        console.error(`[${source}] failed:`, result.reason);
-      }
-    }
-
     if (input.eventUrls?.length) {
+      // eventUrls means "fetch exactly these event pages" — skip the source search-crawl entirely.
       const partifulUrls = input.eventUrls.filter((url) => {
         try {
           return new URL(url).hostname.includes('partiful.com');
@@ -108,6 +78,37 @@ async function main(): Promise<void> {
       stats.push({ source: 'partiful', fetched: urlEvents.length, filtered: filtered.length, errors: urlErrors });
       allEvents.push(...filtered);
       console.log(`[partiful] eventUrls fetched=${urlEvents.length} filtered=${filtered.length}`);
+    } else {
+      const scraperMap: Record<SourceId, () => Promise<EventItem[]>> = {
+        eventbrite: () => new EventbriteScraper({ input }).scrape(),
+        meetup: () => new MeetupScraper({ input }).scrape(),
+        luma: () => new LumaScraper({ input }).scrape(),
+        partiful: () => new PartifulScraper({ input }).scrape(),
+        hopin: () => new HopinScraper({ input }).scrape(),
+        humanitix: () => new HumanitixScraper({ input }).scrape(),
+      };
+
+      const results = await Promise.allSettled(
+        input.sources.map(async (source) => {
+          const events = await scraperMap[source]();
+          return { source, events };
+        }),
+      );
+
+      for (let i = 0; i < results.length; i++) {
+        const result = results[i];
+        const source = input.sources[i];
+        if (result.status === 'fulfilled') {
+          const { events } = result.value;
+          const filtered = applyFilters(events, input);
+          stats.push({ source, fetched: events.length, filtered: filtered.length, errors: 0 });
+          allEvents.push(...filtered);
+          console.log(`[${source}] fetched=${events.length} filtered=${filtered.length}`);
+        } else {
+          stats.push({ source, fetched: 0, filtered: 0, errors: 1 });
+          console.error(`[${source}] failed:`, result.reason);
+        }
+      }
     }
 
     const deduped = deduplicate(allEvents).slice(0, input.maxResults);
