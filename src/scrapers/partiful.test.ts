@@ -12,6 +12,16 @@ const eventPageHtml = readFileSync(
   'utf-8'
 );
 
+const eventPageNextDataOnlyHtml = readFileSync(
+  join(__dirname, '__fixtures__/partiful-event-page-nextdata-only.html'),
+  'utf-8'
+);
+
+const profilePageHtml = readFileSync(
+  join(__dirname, '__fixtures__/partiful-profile-page.html'),
+  'utf-8'
+);
+
 const mockInput = {
   sources: ['partiful' as const],
   maxResults: 200,
@@ -24,6 +34,20 @@ function makeMockFetch(body: string, status = 200): typeof globalThis.fetch {
     status,
     text: () => Promise.resolve(body),
   } as Response);
+}
+
+/** Serves profilePageHtml for the known owner id, 404s any other /u/{id} lookup — mirrors the
+ *  real event fixture having one resolvable owner and one that fails. Non-/u/ URLs get `mainBody`. */
+function makeMockFetchWithProfiles(mainBody: string): typeof globalThis.fetch {
+  return vi.fn().mockImplementation((url: string) => {
+    if (url.includes('/u/JwicaE9U7GcHHUn9qJLFb49sIBo1')) {
+      return Promise.resolve({ ok: true, status: 200, text: () => Promise.resolve(profilePageHtml) } as Response);
+    }
+    if (url.startsWith('https://partiful.com/u/')) {
+      return Promise.resolve({ ok: false, status: 404, text: () => Promise.resolve('') } as Response);
+    }
+    return Promise.resolve({ ok: true, status: 200, text: () => Promise.resolve(mainBody) } as Response);
+  });
 }
 
 describe('PartifulScraper.extractFromNextData', () => {
@@ -104,9 +128,9 @@ describe('PartifulScraper.extractFromNextData', () => {
 });
 
 describe('PartifulScraper.parseEventPage', () => {
-  it('parses JSON-LD from an individual event page', () => {
+  it('parses JSON-LD from an individual event page', async () => {
     const scraper = new PartifulScraper({ input: mockInput });
-    const event = scraper.parseEventPage(eventPageHtml);
+    const event = await scraper.parseEventPage(eventPageHtml);
 
     expect(event).not.toBeNull();
     expect(event!.name).toBe('The West Side Highway Run-In');
@@ -121,16 +145,53 @@ describe('PartifulScraper.parseEventPage', () => {
     expect(event!.source).toBe('partiful');
   });
 
-  it('returns null when no JSON-LD Event block is present', () => {
+  it('returns null when neither JSON-LD nor __NEXT_DATA__ has an Event', async () => {
     const scraper = new PartifulScraper({ input: mockInput });
     const html = `<html><head>
       <script type="application/ld+json">
       [{"@type":"Organization","name":"test"}]
       </script></head><body></body></html>`;
-    expect(scraper.parseEventPage(html)).toBeNull();
+    expect(await scraper.parseEventPage(html)).toBeNull();
   });
 
-  it('pairs each organizer name with its own url when there are multiple co-hosts', () => {
+  it('falls back to __NEXT_DATA__ and resolves organizer names via profile pages', async () => {
+    const scraper = new PartifulScraper({
+      input: mockInput,
+      fetchFn: makeMockFetchWithProfiles(eventPageNextDataOnlyHtml),
+    });
+    const event = await scraper.parseEventPage(eventPageNextDataOnlyHtml);
+
+    expect(event).not.toBeNull();
+    expect(event!.name).toBe('SDC CHOREO WORKSHOP - Aidi & Miguel');
+    expect(event!.url).toBe('https://partiful.com/e/dHBK1l9UtnNEWlyjX3Wx');
+    expect(event!.startAt).toBe('2026-07-11T20:00:00.000Z');
+    expect(event!.location).toContain('San Diego');
+    expect(event!.venue?.address).toContain('San Diego');
+    expect(event!.imageUrl).toBe(
+      'https://firebasestorage.googleapis.com/v0/b/getpartiful.appspot.com/o/external%2Fuser%2FJwicaE9U7GcHHUn9qJLFb49sIBo1%2FEt19FbWXMO9gyoMKInLg9?alt=media&token=be5539b3-98e4-4510-847e-cc0528119f42'
+    );
+    // one owner resolves via profile page, the other's profile fetch 404s — best-effort, not fatal
+    expect(event!.organizer).toBe('Miguel Ceron');
+    expect(event!.organizers).toEqual([
+      { name: 'Miguel Ceron', url: 'https://partiful.com/u/JwicaE9U7GcHHUn9qJLFb49sIBo1' },
+    ]);
+    expect(event!.source).toBe('partiful');
+  });
+
+  it('__NEXT_DATA__ fallback still resolves the event when all profile fetches fail', async () => {
+    const scraper = new PartifulScraper({
+      input: mockInput,
+      fetchFn: makeMockFetch('', 404), // every fetch, including profile lookups, fails
+    });
+    const event = await scraper.parseEventPage(eventPageNextDataOnlyHtml);
+
+    expect(event).not.toBeNull();
+    expect(event!.name).toBe('SDC CHOREO WORKSHOP - Aidi & Miguel');
+    expect(event!.organizer).toBeUndefined();
+    expect(event!.organizers).toBeUndefined();
+  });
+
+  it('pairs each organizer name with its own url when there are multiple co-hosts', async () => {
     const scraper = new PartifulScraper({ input: mockInput });
     const html = `<html><head>
       <script type="application/ld+json">
@@ -145,7 +206,7 @@ describe('PartifulScraper.parseEventPage', () => {
         ]
       }
       </script></head><body></body></html>`;
-    const event = scraper.parseEventPage(html);
+    const event = await scraper.parseEventPage(html);
 
     expect(event).not.toBeNull();
     expect(event!.organizer).toBe('Alice, Bob');

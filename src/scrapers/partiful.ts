@@ -24,6 +24,22 @@ interface PartifulJsonLdEvent {
   location?: { address?: string };
 }
 
+/** Shape of pageProps.event on an individual event page's __NEXT_DATA__ — used as a fallback
+ *  when the page has no JSON-LD Event block. Distinct from PartifulEventRaw (search-page shape):
+ *  image and locationInfo are structured differently here. */
+interface PartifulSingleEventRaw {
+  id: string;
+  title: string;
+  description?: string;
+  startDate: string;
+  endDate?: string;
+  image?: { url?: string };
+  locationInfo?: { type?: string; mapsInfo?: { approximateLocation?: string } };
+  status?: string;
+  visibility?: string;
+  owners?: { id: string; path?: string }[];
+}
+
 interface PartifulMapsInfo {
   name?: string;
   addressLines?: string[];
@@ -120,20 +136,40 @@ export class PartifulScraper extends BaseScraper {
     try {
       const res = await this.withRetry(() => this.fetch(url, { headers: HEADERS }));
       if (!res.ok) return null;
-      return this.parseEventPage(await res.text());
+      return await this.parseEventPage(await res.text());
     } catch {
       return null;
     }
   }
 
-  /** Parse the Event JSON-LD block from an individual Partiful event page. */
-  parseEventPage(html: string): EventItem | null {
-    const ev = this.parseEventJsonLd(html);
-    if (!ev) {
-      console.warn(`[partiful] no JSON-LD Event found for event page`);
+  /** Parse an individual Partiful event page: prefer the JSON-LD Event block, falling back to
+   *  __NEXT_DATA__ (same mechanism the search-page scraper uses) when JSON-LD is absent. */
+  async parseEventPage(html: string): Promise<EventItem | null> {
+    const jsonLd = this.parseEventJsonLd(html);
+    if (jsonLd) return this.normalizeJsonLdEvent(jsonLd, new Date().toISOString());
+
+    const nextData = this.parseEventNextData(html);
+    if (nextData) return this.normalizeSingleEventNextData(nextData, new Date().toISOString());
+
+    console.warn(`[partiful] no JSON-LD or __NEXT_DATA__ Event found for event page`);
+    return null;
+  }
+
+  /** Resolve a Partiful user's display name via their public profile page — best-effort,
+   *  used to enrich __NEXT_DATA__ owners[] (which only expose ids) with names. */
+  private async fetchOrganizerName(userId: string): Promise<string | null> {
+    try {
+      const res = await this.fetch(`https://partiful.com/u/${userId}`, { headers: HEADERS });
+      if (!res.ok) return null;
+      const html = await res.text();
+      const $ = cheerio.load(html);
+      const raw = $('script#__NEXT_DATA__').html();
+      if (!raw) return null;
+      const data = JSON.parse(raw) as { props?: { pageProps?: { user?: { name?: string } } } };
+      return data.props?.pageProps?.user?.name ?? null;
+    } catch {
       return null;
     }
-    return this.normalizeJsonLdEvent(ev, new Date().toISOString());
   }
 
   /** Extract the first @type Event block from <script type="application/ld+json"> tags. */
@@ -183,6 +219,59 @@ export class PartifulScraper extends BaseScraper {
       imageUrl: ev.image,
       organizer,
       organizers: organizers?.length ? organizers : undefined,
+      source: 'partiful' as const,
+      scrapedAt,
+    };
+  }
+
+  /** Extract pageProps.event from #__NEXT_DATA__ on an individual event page. */
+  private parseEventNextData(html: string): PartifulSingleEventRaw | null {
+    const $ = cheerio.load(html);
+    const raw = $('script#__NEXT_DATA__').html();
+    if (!raw) return null;
+    try {
+      const data = JSON.parse(raw) as { props?: { pageProps?: { event?: PartifulSingleEventRaw } } };
+      const ev = data.props?.pageProps?.event;
+      if (!ev?.id || !ev.title || !ev.startDate) return null;
+      return ev;
+    } catch {
+      return null;
+    }
+  }
+
+  /** Map a single-event-page __NEXT_DATA__ entry to the canonical EventItem shape. owners[] only
+   *  expose ids, so organizer names are resolved via a best-effort fetch to each owner's public
+   *  profile page — a failed lookup just omits that organizer, it doesn't fail the event. */
+  private async normalizeSingleEventNextData(ev: PartifulSingleEventRaw, scrapedAt: string): Promise<EventItem> {
+    const address = ev.locationInfo?.mapsInfo?.approximateLocation;
+    const venue: VenueInfo | undefined = address ? { address } : undefined;
+    const isOnline = ev.locationInfo?.type === 'online';
+    const desc = stripHtml(ev.description ?? '');
+
+    const owners = ev.owners ?? [];
+    const names = await Promise.all(owners.map((o) => this.fetchOrganizerName(o.id)));
+    const organizers: OrganizerInfo[] = owners
+      .map((o, i): OrganizerInfo | null =>
+        names[i] ? { name: names[i]!, url: `https://partiful.com/u/${o.id}` } : null,
+      )
+      .filter((o): o is OrganizerInfo => o !== null);
+    const organizer = organizers.length ? organizers.map((o) => o.name).join(', ') : undefined;
+
+    return {
+      name: ev.title,
+      url: `https://partiful.com/e/${ev.id}`,
+      startAt: parseDate(ev.startDate),
+      endDate: ev.endDate ? parseDate(ev.endDate) : undefined,
+      description: desc,
+      location: address ?? buildLocation(undefined, undefined),
+      venue,
+      isOnline,
+      format: detectFormat(ev.title, desc),
+      isFree: false,
+      ticketPrice: undefined,
+      imageUrl: ev.image?.url,
+      organizer,
+      organizers: organizers.length ? organizers : undefined,
       source: 'partiful' as const,
       scrapedAt,
     };
